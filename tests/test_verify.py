@@ -1,67 +1,79 @@
 import pytest
-from unittest.mock import patch
 import base64
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.hazmat.primitives import serialization
 
-from openclaims.models import ClaimEnvelope, RecipientData
-from openclaims.canonicalizer import get_envelope_signable_bytes
+from openclaims import attach_claim
 from openclaims.verify import verify_claim
 
+def create_minimal_pdf(filepath: str) -> None:
+    """Generates a minimal valid PDF file for testing purposes."""
+    minimal_pdf_content = (
+        b"%PDF-1.4\n"
+        b"1 0 obj\n"
+        b"<< /Type /Catalog /Pages 2 0 R >>\n"
+        b"endobj\n"
+        b"2 0 obj\n"
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n"
+        b"endobj\n"
+        b"3 0 obj\n"
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\n"
+        b"endobj\n"
+        b"xref\n"
+        b"0 4\n"
+        b"0000000000 65535 f \r\n"
+        b"0000000009 00000 n \r\n"
+        b"0000000058 00000 n \r\n"
+        b"0000000115 00000 n \r\n"
+        b"trailer\n"
+        b"<< /Size 4 /Root 1 0 R >>\n"
+        b"startxref\n"
+        b"190\n"
+        b"%%EOF"
+    )
+    with open(filepath, "wb") as f:
+        f.write(minimal_pdf_content)
 
-@patch("openclaims.verify.extract_claim_payload")
-@patch("openclaims.verify.validate_pdf_path")
-def test_verify_claim_success(mock_validate, mock_extract):
-    # 1. Generowanie jednorazowych kluczy testowych
+def test_verify_real_attached_claim(tmp_path):
+    # 1. Setup temporary PDF paths using pytest's tmp_path fixture
+    input_pdf = tmp_path / "input.pdf"
+    output_pdf = tmp_path / "signed_output.pdf"
+    create_minimal_pdf(str(input_pdf))
+
+    # 2. Generate a fresh Ed25519 keypair for testing
     private_key = ed25519.Ed25519PrivateKey.generate()
     public_key = private_key.public_key()
 
+    # Export private key as PEM string for attach_claim
+    pem_private_key = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption()
+    ).decode("utf-8")
+
+    # Export public key as raw 32 bytes for verification
     public_bytes = public_key.public_bytes(
-        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+        encoding=serialization.Encoding.Raw, 
+        format=serialization.PublicFormat.Raw
     )
 
-    # 2. Przygotowanie slownika przypominajacego to co zwraca PDF extractor
-    payload_dict = {
-        "spec_version": "v0.2",
-        "claim_id": "test_id_123",
-        "claim_type": "identity",
-        "issuer": "https://example.com",
-        "issued_at": "2026/08/10",
-        "recipient_data": {
-            "recipient_type": "individual",
-            "recipient_identifier": "jan_kowalski",
-        },
-    }
-
-    # 3. Uzywamy Twoich narzedzi z Fazy 1 zeby podpisac ten obiekt
-    recipient = RecipientData(
-        recipient_type=payload_dict["recipient_data"]["recipient_type"],
-        recipient_identifier=payload_dict["recipient_data"]["recipient_identifier"],
+    # 3. Attach a real claim using your attach workflow
+    attach_claim(
+        pdf_input_path=str(input_pdf),
+        pdf_output_path=str(output_pdf),
+        issuer="https://example.com",
+        subject="jan_kowalski",
+        private_key=pem_private_key,
+        claim_type="credential",
+        assertion_type="certification",
+        skill="Python Engineering"
     )
 
-    envelope = ClaimEnvelope(
-        spec_version=payload_dict["spec_version"],
-        claim_id=payload_dict["claim_id"],
-        claim_type=payload_dict["claim_type"],
-        issuer=payload_dict["issuer"],
-        issued_at=payload_dict["issued_at"],
-        recipient_data=recipient,
-    )
+    # 4. Verify the newly generated, signed PDF file directly
+    result = verify_claim(str(output_pdf), public_bytes)
 
-    signable_bytes = get_envelope_signable_bytes(envelope)
-    signature = private_key.sign(signable_bytes)
-    signature_b64 = base64.b64encode(signature).decode("utf8")
-
-    # 4. Dodajemy wygenerowany podpis do slownika
-    payload_dict["signature"] = signature_b64
-
-    # 5. Zmuszamy mockowany ekstraktor do zwrocenia naszego testowego slownika
-    mock_extract.return_value = payload_dict
-
-    # 6. Testujemy Twoja glowna funkcje
-    result = verify_claim("plik_testowy.pdf", public_bytes)
-
-    # 7. Sprawdzamy czy wynik jest poprawny
+    # 5. Assertions
     assert result.is_valid is True
-    assert result.envelope.claim_id == "test_id_123"
+    assert result.envelope.claim_type == "credential"
+    assert result.envelope.recipient_data.recipient_identifier == "jan_kowalski"
     assert result.error_message is None
