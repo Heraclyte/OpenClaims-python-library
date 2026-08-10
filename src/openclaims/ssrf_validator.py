@@ -184,7 +184,9 @@ def validate_issuer_url(url_str: str, allow_localhost: bool = False) -> None:
             or hostname.endswith(".internal")
         ):
             raise SSRFValidationError(
-                f"SSRF Prevention: Access to local/internal hostname '{hostname}' is forbidden."
+                f"SSRF Prevention: Access to local/internal hostname '{
+                    hostname
+                }' is forbidden."
             )
         return
 
